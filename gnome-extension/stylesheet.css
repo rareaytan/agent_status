@@ -1,0 +1,32 @@
+.codex-sessions-box { spacing: 0; }
+.codex-session-button {
+    width: 22px;
+    padding: 0;
+    margin: 2px 2px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+}
+.codex-session-button.codex-session-working {
+    background-color: #245b85;
+    border-color: #429bd5;
+}
+.codex-session-button.codex-session-complete-flash {
+    background-color: #286b42;
+    border-color: #8ce99a;
+}
+.codex-session-content { spacing: 4px; }
+.codex-session-icon { padding: 0; margin: 0; icon-size: 16px; }
+.codex-session-tooltip {
+    width: 430px;
+    padding: 15px 17px;
+    spacing: 9px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background-color: rgba(35, 38, 43, 0.98);
+    color: #f1f3f5;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.codex-tooltip-title { font-size: 15px; font-weight: bold; }
+.codex-tooltip-state { font-size: 14px; font-weight: bold; }
+.codex-tooltip-detail { font-size: 12px; color: #adb5bd; }
+.codex-tooltip-summary { font-size: 12px; color: #dee2e6; }

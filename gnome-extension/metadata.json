@@ -1,0 +1,7 @@
+{
+  "uuid": "codex-sessions@local",
+  "name": "Codex Sessions",
+  "description": "Show loaded local and container Codex sessions and their live status in the top panel.",
+  "shell-version": ["3.36"],
+  "version": 1
+}
