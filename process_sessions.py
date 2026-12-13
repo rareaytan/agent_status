@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import sqlite3
 
+from orca_sessions import OrcaChildren, lineage
+
 
 def is_stdio_server(command):
     if not command or Path(os.fsdecode(command[0])).name != 'codex' or b'app-server' not in command:
@@ -48,7 +50,12 @@ def discover_stdio_sessions(proc=Path('/proc')):
             if not is_stdio_server(command):
                 continue
             # Distinguish a reused PID from the original frontend instance.
-            started = (process / 'stat').read_text().rsplit(')', 1)[1].split()[19]
+            fields = (process / 'stat').read_text().rsplit(')', 1)[1].split()
+            started = fields[19]
+            try:
+                orca = (proc / fields[1] / 'comm').read_text().strip().startswith('orca-provider')
+            except OSError:
+                orca = False
             label = process_location(process)
             root = process / 'root'
             for fd in (process / 'fd').iterdir():
@@ -60,7 +67,7 @@ def discover_stdio_sessions(proc=Path('/proc')):
                     key = (int(process.name), started, stat.st_dev, stat.st_ino)
                     home = target.split('/sessions/', 1)[0]
                     records[key] = {'path': fd, 'home': root / home.lstrip('/'),
-                                    'pid': int(process.name), 'label': label, 'root': str(root)}
+                                    'pid': int(process.name), 'orca': orca, 'label': label, 'root': str(root)}
                 except OSError:
                     continue
         except (OSError, IndexError):
@@ -75,6 +82,9 @@ class RolloutState:
         self.cwd = ''
         self.model = ''
         self.preview = ''
+        self.originator = None
+        self.lineage = {}
+        self.inherited = False
         self.turn_id = None
         self.status = 'unknown'
         self.updated_at = None
@@ -105,8 +115,19 @@ class RolloutState:
                         pass
                 kind = record.get('type')
                 if kind == 'session_meta':
+                    # Forked rollouts contain a copy of the parent's session_meta
+                    # and old turns. The first header owns the file.
+                    if self.id:
+                        self.inherited = payload.get('id') != self.id
+                        continue
                     self.id = payload.get('id')
+                    self.originator = payload.get('originator')
+                    self.lineage = lineage(payload.get('source'))
                     self.cwd = payload.get('cwd') or ''
+                elif self.inherited:
+                    if kind == 'event_msg' and payload.get('thread_id') == self.id:
+                        self.inherited = False
+                    continue
                 elif kind == 'turn_context':
                     self.model = payload.get('model') or self.model
                     self.cwd = payload.get('cwd') or self.cwd
@@ -127,6 +148,15 @@ class RolloutState:
                         self.detail = {'outcome': 'completed' if event == 'task_complete' else 'interrupted',
                                        'completed_at': timestamp,
                                        'summary': str(payload.get('last_agent_message') or '')[:600]}
+
+    def thread(self, metadata, endpoint):
+        client = {'orca_desktop': 'orca', 'codex_vscode': 'vscode'}.get(self.originator, 'unknown')
+        if endpoint.get('orca'):
+            client = 'orca'
+        name = self.lineage.get('agent_name') or self.lineage.get('agent_path') or metadata.get('name')
+        return {'id': self.id, 'name': name or self.preview or Path(self.cwd).name or self.id,
+                'client': client, 'cwd': self.cwd, 'model': metadata.get('model') or self.model,
+                'updatedAt': self.updated_at, 'status': {'type': self.status}, **self.lineage}
 
 
 def session_metadata(home, session_id):
@@ -163,6 +193,7 @@ def session_metadata(home, session_id):
 class ProcessSessionMonitor:
     def __init__(self):
         self.readers = {}
+        self.children = OrcaChildren()
 
     def collect(self):
         records = discover_stdio_sessions()
@@ -175,13 +206,12 @@ class ProcessSessionMonitor:
                 if not reader.id:
                     continue
                 metadata = session_metadata(record['home'], reader.id)
-                thread = {'id': reader.id, 'name': metadata.get('name') or reader.preview or Path(reader.cwd).name or reader.id,
-                          'cwd': reader.cwd, 'model': metadata.get('model') or reader.model,
-                          'updatedAt': reader.updated_at, 'status': {'type': reader.status}}
+                thread = reader.thread(metadata, record)
                 sessions.append((thread, record, reader.detail))
             except FileNotFoundError:
                 # Normal close/unload race: the next discovery removes this item.
                 continue
             except OSError as error:
-                errors.append({'location': record['label'], 'message': 'VS Code 会话日志：' + str(error)[:180]})
+                errors.append({'location': record['label'], 'message': 'Codex 会话日志：' + str(error)[:180]})
+        self.children.supplement(sessions, RolloutState)
         return sessions, errors

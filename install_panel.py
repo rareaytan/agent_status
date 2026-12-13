@@ -35,10 +35,6 @@ def main():
     for source in (ROOT / 'gnome-extension').iterdir():
         destination = extension / source.name
         content = source.read_bytes()
-        if source.name == 'metadata.json':
-            metadata = json.loads(content)
-            metadata['control-script'] = str(ROOT / 'session_control.py')
-            content = (json.dumps(metadata, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
         changed = changed or not destination.exists() or destination.read_bytes() != content
         destination.write_bytes(content)
     # GJS caches extension.js across reloadExtension(). Import changed code under
@@ -63,19 +59,28 @@ def main():
     code = '''(() => {
         const manager = imports.ui.main.extensionManager;
         const uuid = %s;
-        if (!manager.lookup(uuid)) {
+        const revision = %s;
+        const existing = manager.lookup(uuid);
+        if (existing && !imports.ui.main.sessionMode.allowExtensions &&
+            existing.state === imports.misc.extensionUtils.ExtensionState.INITIALIZED) {
+            // The locked shell defers init until unlock. Update only its cached module.
+            imports.misc.extensionUtils.installImporter(existing);
+            existing.imports.extension = existing.imports[revision];
+            manager.enableExtension(uuid);
+            return 'pending-unlock';
+        }
+        if (!existing) {
             const dir = imports.gi.Gio.File.new_for_path(%s);
             manager.loadExtension(manager.createExtensionObject(uuid, dir,
                 imports.misc.extensionUtils.ExtensionType.PER_USER));
         } else if (%s) {
-            const existing = manager.lookup(uuid);
-            existing.imports.extension = existing.imports[%s];
+            existing.imports.extension = existing.imports[revision];
             manager.reloadExtension(manager.lookup(uuid));
         }
         manager.enableExtension(uuid);
         const extension = manager.lookup(uuid);
         return JSON.stringify({state: extension.state, error: extension.error});
-    })()''' % (json.dumps(UUID), json.dumps(str(extension)), 'true' if changed else 'false', json.dumps(revision))
+    })()''' % (json.dumps(UUID), json.dumps(revision), json.dumps(str(extension)), 'true' if changed else 'false')
     result = run('gdbus', 'call', '--session', '--dest', 'org.gnome.Shell',
                  '--object-path', '/org/gnome/Shell', '--method', 'org.gnome.Shell.Eval', code)
     print(result)
@@ -84,6 +89,9 @@ def main():
     # Eval returning true means evaluation succeeded; separately verify enabled state.
     info = run('gnome-extensions', 'info', UUID)
     print(info)
+    if 'pending-unlock' in result:
+        print('桌面已锁定，扩展将在解锁时初始化。备份：' + str(backup))
+        return
     if 'ENABLED' not in info:
         raise SystemExit('扩展尚未启用，请查看上述错误。')
     print('顶栏已启用；备份：' + str(backup))

@@ -143,7 +143,6 @@ class ClaudeSessionMonitor:
                     'location': process_location(process), 'updated_at': updated,
                     'completed_at': None, 'outcome': None, 'summary': '',
                     'status_source': 'claude_registry', 'frontend_pid': int(process.name),
-                    'control_supported': False,
                 })
             except (OSError, ValueError, TypeError, IndexError):
                 # Exits and unreadable process namespaces are normal discovery races.

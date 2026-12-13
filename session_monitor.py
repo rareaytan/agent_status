@@ -12,6 +12,7 @@ import tempfile
 import time
 
 from app_server_client import AppServerClient
+from orca_sessions import lineage, tree_order
 from process_sessions import ProcessSessionMonitor, is_stdio_server
 from claude_sessions import ClaudeSessionMonitor
 
@@ -121,7 +122,10 @@ def make_row(thread, endpoint, detail=None):
         text = "本轮已结束 · 已中断"
     name = thread.get("name") or thread.get("preview") or thread.get("agentNickname") or thread["id"]
     name = " ".join(str(name).split())[:160]
+    relation = lineage(thread.get('source'))
+    relation.update({k: thread[k] for k in ('parent_id', 'root_id', 'agent_name', 'agent_path', 'depth') if k in thread})
     return {
+        **relation, "client": thread.get("client", "unknown"),
         "id": thread["id"], "name": name,
         "status": status, "status_text": text, "runtime_status": kind,
         "flags": flags, "cwd": thread.get("cwd", ""),
@@ -180,8 +184,6 @@ class Monitor:
                             self.details[cache_key] = completion_detail(path)
                         detail = self.details[cache_key]
                     row = make_row(thread, endpoint, detail)
-                    row['backend_root'] = endpoint.get('root', '/')
-                    row['backend_socket'] = endpoint.get('socket')
                     # UUID is globally unique; avoid duplicate daemon discovery entries.
                     if not any(r["id"] == row["id"] for r in sessions):
                         sessions.append(row)
@@ -197,7 +199,7 @@ class Monitor:
             if thread['id'] in existing:
                 continue
             row = make_row(thread, endpoint, detail)
-            row['status_source'] = 'process_log'
+            row['status_source'] = 'orca_log' if thread.get('inferred_child') else 'process_log'
             row['runtime_status'] = 'log_derived'
             row['status_text'] += '（日志推断）'
             row['frontend_pid'] = endpoint['pid']
@@ -208,7 +210,7 @@ class Monitor:
         errors.extend(claude_errors)
         if len(self.details) > 512:
             self.details.clear()
-        sessions.sort(key=lambda row: (row["location"], row.get("provider", "codex"), row["id"]))
+        sessions = tree_order(sessions)
         return {"version": 1, "updated_at": datetime.now(timezone.utc).isoformat(),
                 "sessions": sessions, "errors": errors, "daemon_count": len(endpoints)}
 

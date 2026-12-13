@@ -8,16 +8,7 @@ Claude 采集只读同用户可访问进程的 `CLAUDE_CONFIG_DIR`（默认 `~/.
 
 从左到右依次为本机会话、容器会话，两组都存在时显示竖线分隔；任意一组没有会话时隐藏分隔线。
 
-**鼠标左键双击图标：**
-
-- Claude Code：本次仅监控，双击提示在原会话中操作，不向 Claude 或 Codex 发送停止请求。
-- 终端会话：先停止该会话当前任务，再向对应的前台 Codex 客户端发送退出信号。保留终端窗口、会话历史和共享后台；不归档、不删除。已完成的终端会话也可以双击退出。
-- VS Code 独立会话：通过扩展的本地 IPC 通道停止当前任务，保留聊天页面、会话历史及其他会话。已完成时提示无需停止；不会结束 VS Code 共用的进程。
-- 单击或鼠标悬停仍然显示详情。一次操作未结束前，重复双击不会再次发起。
-
-终端优先按 `codex resume <会话UUID>` 精确匹配。普通启动或 `resume --last` 仅在同一容器/本机、同一目录中有唯一会话与唯一前台或挂起客户端时匹配；后台运行任务、调试器暂停的进程、共享 daemon、非交互程序不作为退出目标。Ctrl+Z 挂起的客户端会先收到终止信号，再单独恢复以处理退出，不切换终端前台程序。多客户端、同目录多会话、进程已变化等无法唯一确定的情况会提示手动退出。退出信号只发送给对应客户端 PID；不会强杀其他进程。 客户端退出后，仅在同一终端已回到前台 shell 时关闭遗留的鼠标跟踪和焦点上报，避免移动鼠标产生坐标乱码；其他程序占用前台时跳过清理。已经出现乱码的窗口可先按 Ctrl+C，再输入 `reset` 回车恢复。
-
-图标在共享后台释放会话后移除，仍受后台的卸载等待时间影响。VS Code 的双击仅停止任务，图标继续保留并显示中断结果。扩展内部 IPC 属于版本相关能力，版本不兼容时显示错误，不回退为杀进程。
+顶栏仅用于监控。悬停、单击或双击图标都只显示会话详情，不会停止任务或退出客户端。图标在后台释放会话后移除。
 
 | 图标 | 含义 |
 | --- | --- |
@@ -31,7 +22,7 @@ Claude 采集只读同用户可访问进程的 `CLAUDE_CONFIG_DIR`（默认 `~/.
 
 启动或重载顶栏时，已经完成的会话不会重复闪烁。再次开始工作、连接异常或移除会话时会立即停止闪烁。
 
-任务完成的系统通知目前暂时关闭。顶栏状态图标、完成后的闪烁以及双击操作结果通知继续保留。完成通知逻辑保留在代码中，由 `COMPLETION_NOTIFICATIONS_ENABLED = false` 控制。
+任务完成的系统通知目前暂时关闭。顶栏保留状态图标和完成闪烁。完成通知逻辑保留在代码中，由 `COMPLETION_NOTIFICATIONS_ENABLED = false` 控制。
 
 ## 启动与停止
 
@@ -64,6 +55,16 @@ cd /home/user/app/codex_status
 
 接口依据：[官方 Codex App Server 文档](https://learn.chatgpt.com/docs/app-server)。本机验证版本为 Codex 0.166.0。
 
+## Orca 与子 Agent
+
+当前用户可访问的 Orca 本机和容器会话由独立 Codex 进程的日志识别。采集器结合 Orca 启动器和会话头中的 `originator` 判断来源，因此也能识别 Orca 接管的会话。只读日志和本地会话索引，不向 Orca 发送指令。
+
+- 子 Agent 使用 12px 小图标，按层级排列在所属主会话后。悬停可查看层级、Agent 路径、父会话和状态。主会话图标保持 16px。
+- 分叉日志可能复制父会话的元数据和旧轮次。采集器保留第一条会话头的 ID，遇到继承记录后等待本线程标记，避免把父任务的结束算作子任务完成。
+- 优先读取进程打开的日志。对仍打开的 Orca 主会话，额外只读查询 Codex 的 `thread_spawn_edges`，旧库缺少该表时使用 `threads.source`。按 ID 去重，通过进程根目录解析容器日志路径。
+- 对仅靠数据库发现的线程，日志和工作事件须在最近 120 秒内更新。只补显本次采集启动后、最近 10 秒内结束的子任务。长时间没有日志、没有落盘或主会话已经关闭时仍可能漏检。数据库里的 open 标记不能证明正在工作。
+- Orca 日志中的子任务结束后保留约 10 秒。正常完成时闪烁 8 次，中断不闪烁，重新开始时恢复蓝色。顶栏启动之前已结束的任务不重播。没有匹配结束事件时不推断成功。
+
 ## 关闭后尽快移除图标
 
 ```bash
@@ -85,7 +86,7 @@ journalctl --user -u codex-session-panel.service -n 30
 gnome-extensions info codex-sessions@local
 ```
 
-实时快照位于 `~/.cache/codex-session-panel/sessions.json`，文件权限为 `0600`。后台采集端仅允许初始化和上述两个只读 RPC；双击操作通过独立的 `session_control.py` 重新检查实时目标后执行。控制端仅允许查询和停止当前轮次，不提供归档或删除入口。不读取登录凭证、不调用模型、不开放网络监听端口。
+实时快照位于 `~/.cache/codex-session-panel/sessions.json`，文件权限为 `0600`。后台采集端仅允许初始化和上述两个只读 RPC。不读取登录凭证、不调用模型、不开放网络监听端口。
 
 保留原来的日志查询工具，适用于离线检查：
 
@@ -101,11 +102,9 @@ python3 codex_status.py --session <会话UUID> --json
 ## 验证
 
 ```bash
-python3 -m unittest -v test_session_panel.py test_process_sessions.py test_session_control.py test_claude_sessions.py
+python3 -m unittest -v test_session_panel.py test_process_sessions.py test_claude_sessions.py test_orca_sessions.py
 node --check gnome-extension/extension.js
 node test_panel_animation.js
 ```
 
 测试覆盖 WebSocket 握手、通知过滤、分片和心跳、超时、只读方法限制、任务开始/结束/再次开始/移除、空白会话过滤、摘要读取、私有快照及断线错误。已在本机 GNOME 3.36 实际启用扩展，并通过鼠标悬停和截图验证会话卡片。
-
-双击退出另有前台客户端匹配、同目录/多客户端拒绝、目标变化复查、按轮次停止、VS Code owner 定向控制等测试。已在隔离的真实 Codex 服务与伪终端中，通过实际 X11 顶栏双击退出临时客户端，并确认共享服务仍存活、会话日志保留。未对用户正在工作的会话执行退出测试。

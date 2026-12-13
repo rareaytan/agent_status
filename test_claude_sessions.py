@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 from claude_sessions import ClaudeSessionMonitor, claude_state, is_claude
 from session_monitor import Monitor
-from session_control import perform
 
 
 class ClaudeTests(unittest.TestCase):
@@ -70,7 +69,6 @@ class ClaudeTests(unittest.TestCase):
         self.assertEqual(row['name'], 'Claude test')
         self.assertEqual(row['provider'], 'claude')
         self.assertEqual(row['location'], '容器')
-        self.assertFalse(row['control_supported'])
         self.assertAlmostEqual(row['updated_at'], 1796780454.944)
 
     def test_lifecycle_clear_and_exit(self):
@@ -112,7 +110,7 @@ class ClaudeTests(unittest.TestCase):
         (self.process / 'environ').write_bytes(b'HOME=/home/desay\0CLAUDE_CONFIG_DIR=/custom/claude\0')
         self.assertEqual(self.collect()[0]['status'], 'working')
 
-    def test_snapshot_merges_and_control_rejects_claude(self):
+    def test_snapshot_merges_claude(self):
         row = self.collect()[0]
         with patch('session_monitor.discover_endpoints', return_value={}), \
                 patch('session_monitor.ProcessSessionMonitor') as codex, \
@@ -121,8 +119,6 @@ class ClaudeTests(unittest.TestCase):
             claude.return_value.collect.return_value = ([row], [])
             monitor = Monitor()
             self.assertEqual(monitor.snapshot()['sessions'], [row])
-            with self.assertRaisesRegex(RuntimeError, '仅支持状态监控'):
-                perform(row['id'])
             monitor.close()
 
 

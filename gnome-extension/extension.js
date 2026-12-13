@@ -30,8 +30,9 @@ function sessionLayout(rows) {
 class SessionPanel {
     constructor() {
         this.destroyed = false;
+        this.startedAt = Date.now();
+        this.childFlashes = new Map();
         const extension = imports.misc.extensionUtils.getCurrentExtension();
-        this.controlScript = extension.metadata['control-script'];
         // Local SVGs keep the same geometry across desktop icon themes.
         this.icons = {};
         for (const state of ['working', 'completed', 'empty', 'unknown'])
@@ -109,65 +110,12 @@ class SessionPanel {
             }
         });
         button.connect('clicked', () => this.showTooltip(key));
-        button.connect('button-press-event', (actor, event) => this.handleButtonPress(key, event));
         button.connect('key-focus-in', () => this.showTooltip(key));
         button.connect('key-focus-out', () => this.hideTooltip());
         this.box.add_child(button);
-        const item = {button, icon, row: null, blinkTimer: 0, controlPending: false};
+        const item = {button, icon, row: null, blinkTimer: 0};
         this.buttons.set(key, item);
         return item;
-    }
-
-    handleButtonPress(key, event) {
-        if (event.get_button() === 1 && event.get_click_count() === 2) {
-            this.requestExit(key);
-            return Clutter.EVENT_STOP;
-        }
-        return Clutter.EVENT_PROPAGATE;
-    }
-
-    requestExit(key) {
-        const item = this.buttons.get(key);
-        if (!item || !item.row || key === '__health__' || item.controlPending)
-            return;
-        if (!this.controlScript) {
-            Main.notify('无法执行会话操作', '请运行 start.sh 更新安装。');
-            return;
-        }
-        const row = item.row;
-        if (row.provider === 'claude' || row.control_supported === false) {
-            Main.notify('Claude Code 状态监控', '请在原 Claude Code 会话中停止任务。');
-            return;
-        }
-        if (row.status_source === 'process_log' && row.status !== 'working') {
-            Main.notify(row.name, '此 VS Code 会话当前没有正在执行的任务。');
-            return;
-        }
-        item.controlPending = true;
-        try {
-            const process = Gio.Subprocess.new(['/usr/bin/python3', this.controlScript, key],
-                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
-            process.communicate_utf8_async(null, null, (child, result) => {
-                if (this.destroyed)
-                    return;
-                try {
-                    const [ok, output, errors] = child.communicate_utf8_finish(result);
-                    const response = JSON.parse(output || '{}');
-                    if (!ok || !child.get_successful() || !response.ok)
-                        throw new Error(response.message || errors || '会话操作失败');
-                    Main.notify(row.name, plain(response.message, 250));
-                } catch (error) {
-                    Main.notify('会话操作未完成', plain(error.message, 250));
-                } finally {
-                    item.controlPending = false;
-                    if (this.tooltipKey === key && this.buttons.has(key))
-                        this.updateTooltip(key);
-                }
-            });
-        } catch (error) {
-            item.controlPending = false;
-            Main.notify('会话操作未完成', plain(error.message, 250));
-        }
     }
 
     cancelHoverTimer() {
@@ -206,6 +154,12 @@ class SessionPanel {
 
     updateStatus(item, row) {
         const previous = item.row ? item.row.status : null;
+        const child = Boolean(row.parent_id);
+        item.icon.icon_size = child ? 12 : 16;
+        if (child)
+            item.button.add_style_class_name('codex-child-agent');
+        else
+            item.button.remove_style_class_name('codex-child-agent');
         item.row = row;
         const working = row.status === 'working';
         const done = row.status === 'completed';
@@ -217,7 +171,17 @@ class SessionPanel {
             item.button.add_style_class_name('codex-session-working');
         else
             item.button.remove_style_class_name('codex-session-working');
-        if (!done)
+        if (child) {
+            // A short child can start and finish between two panel refreshes.
+            const end = Date.parse(row.completed_at);
+            const recent = end > this.startedAt && end <= Date.now() && Date.now() - end < 10000;
+            if (!done || row.outcome !== 'completed')
+                this.stopBlink(item);
+            else if (previous === 'working' || (recent && this.childFlashes.get(row.id) !== end)) {
+                this.childFlashes.set(row.id, end);
+                this.startBlink(item);
+            }
+        } else if (!done)
             this.stopBlink(item);
         else if (previous === 'working')
             this.startBlink(item);
@@ -225,7 +189,7 @@ class SessionPanel {
         // one snapshot after the runtime first becomes idle.
         if (working)
             item.completionPending = true;
-        else if (!done || row.outcome === 'interrupted' || item.controlPending)
+        else if (!done || row.outcome === 'interrupted')
             item.completionPending = false;
         else if (item.completionPending && row.outcome === 'completed') {
             item.completionPending = false;
@@ -270,6 +234,10 @@ class SessionPanel {
                 status_text: errors ? '采集异常' : stale ? '采集服务未更新' : '暂无打开的会话',
                 summary: errors, cwd: '', model: ''});
         }
+        for (const [id, end] of this.childFlashes) {
+            if (!Number.isFinite(end) || Date.now() - end > 10000)
+                this.childFlashes.delete(id);
+        }
         const keys = new Set(rows.map(row => row.id));
         for (const [key, item] of this.buttons) {
             if (!keys.has(key)) {
@@ -300,7 +268,7 @@ class SessionPanel {
             return;
         const row = item.row;
         this.title.text = plain(row.name, 160);
-        this.state.text = item.controlPending ? '正在处理会话退出请求…' : plain(row.status_text);
+        this.state.text = plain(row.status_text);
         this.state.style = 'color: ' + (row.status === 'working' ? '#74c0fc' : row.status === 'completed' ? '#8ce99a' : '#ffd43b') + ';';
         const details = [];
         if (key !== '__health__')
@@ -309,18 +277,22 @@ class SessionPanel {
             details.push(row.location + (row.model ? ' · ' + row.model : ''));
         if (row.cwd)
             details.push(plain(row.cwd, 300));
-        if (row.status_source === 'process_log')
-            details.push('来源：VS Code 独立会话');
+        if (row.client === 'orca')
+            details.push(row.status_source === 'orca_log' ? '来源：Orca · 子会话日志' : '来源：Orca');
+        else if (row.status_source === 'process_log')
+            details.push(row.client === 'vscode' ? '来源：VS Code 独立会话' : '来源：Codex 独立会话');
+        if (row.parent_id) {
+            details.push('第 ' + row.depth + ' 级子 Agent' + (row.agent_path ? ' · ' + plain(row.agent_path, 100) : ''));
+            details.push('父会话：' + plain(row.parent_name || row.parent_id, 100));
+            if (row.depth > 1 && row.root_name)
+                details.push('主会话：' + plain(row.root_name, 100));
+        }
         if (row.provider === 'claude')
             details.push('来源：Claude Code 运行状态 · PID ' + row.frontend_pid);
         if (row.completed_at && row.status === 'completed')
             details.push('结束时间：' + localTime(row.completed_at));
         else if (row.updated_at)
             details.push('最近更新：' + localTime(row.updated_at));
-        if (row.provider === 'claude')
-            details.push('仅监控；请在原会话中停止任务');
-        else if (key !== '__health__')
-            details.push(row.status_source === 'process_log' ? '双击：停止当前任务，保留 VS Code 会话' : '双击：退出对应终端 Codex 客户端');
         if (key !== '__health__')
             details.push('会话：' + plain(row.session_id || row.id, 80));
         this.detail.text = details.join('\n');

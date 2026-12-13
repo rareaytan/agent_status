@@ -19,7 +19,7 @@ const GLib = {
     source_remove(id) { timers.delete(id); },
 };
 const context = vm.createContext({imports: {
-    gi: {Clutter: {EVENT_STOP: true, EVENT_PROPAGATE: false}, Gio: {}, GLib, Pango: {}, St: {}}, byteArray: {}, ui: {main: {notify: (...args) => notices.push(args)}, panelMenu: {}},
+    gi: {Clutter: {ActorAlign: {CENTER: 0}}, Gio: {}, GLib, Pango: {}, St: {}}, byteArray: {}, ui: {main: {notify: (...args) => notices.push(args)}, panelMenu: {}},
 }});
 vm.runInContext(fs.readFileSync(__dirname + '/gnome-extension/extension.js', 'utf8'), context);
 const Panel = vm.runInContext('SessionPanel', context);
@@ -94,55 +94,31 @@ panel.updateStatus(item, {status: 'unknown'});
 panel.updateStatus(item, done);
 assert.strictEqual(notices.length, 0, 'Reconnect must not replay a completion');
 panel.updateStatus(item, working);
-item.controlPending = true;
-panel.updateStatus(item, done);
-item.controlPending = false;
-panel.updateStatus(item, done);
-assert.strictEqual(notices.length, 0, 'Manual stop must not notify as completed');
 panel.stopBlink(item);
-console.log('PASS: completion notifications disabled; delayed/interrupted/reconnect/manual completions remain silent');
+console.log('PASS: completion notifications disabled; delayed/interrupted/reconnect completions remain silent');
 
-const actions = [];
-panel.requestExit = key => actions.push(key);
-const click = (button, count) => ({get_button: () => button, get_click_count: () => count});
-assert.strictEqual(panel.handleButtonPress('thread', click(1, 1)), false);
-assert.strictEqual(panel.handleButtonPress('thread', click(3, 2)), false);
-assert.strictEqual(panel.handleButtonPress('thread', click(1, 2)), true);
-assert.deepStrictEqual(actions, ['thread']);
-console.log('PASS: only primary-button double-click requests session exit');
-
-notices.length = 0;
-context.imports.ui.main.notify = (...args) => notices.push(args);
-const gio = context.imports.gi.Gio;
-gio.SubprocessFlags = {STDOUT_PIPE: 1, STDERR_PIPE: 2};
-let launched = 0;
-let complete;
-const child = {
-    communicate_utf8_async(input, cancel, callback) { complete = callback; },
-    communicate_utf8_finish() { return [true, '{"ok":true,"message":"已退出"}', '']; },
-    get_successful() { return true; },
-};
-gio.Subprocess = {new(args) {
-    assert.strictEqual(args[0], '/usr/bin/python3');
-    assert.strictEqual(args[2], 'thread');
-    launched++;
-    return child;
-}};
-panel.controlScript = '/test/session_control.py';
-panel.buttons = new Map([['thread', item]]);
-panel.tooltipKey = null;
-item.row = {...working, status_source: 'app_server'};
-item.controlPending = false;
-Panel.prototype.requestExit.call(panel, 'thread');
-Panel.prototype.requestExit.call(panel, 'thread');
-assert.strictEqual(launched, 1, 'Pending action prevents duplicate subprocesses');
-complete(child, {});
-assert.strictEqual(item.controlPending, false);
-assert.strictEqual(notices.length, 1);
-item.row = {...done, status_source: 'process_log'};
-Panel.prototype.requestExit.call(panel, 'thread');
-assert.strictEqual(launched, 1, 'Idle IDE sessions must not launch a stop action');
-console.log('PASS: asynchronous action, duplicate-click guard, completed IDE no-op');
+const signals = new Map();
+Object.assign(context.imports.gi.St, {
+    Button: class {
+        set_child() {}
+        connect(signal, callback) { signals.set(signal, callback); }
+    },
+    BoxLayout: class { add_child() {} },
+    Icon: class {},
+});
+const shown = [];
+panel.buttons = new Map();
+panel.box = {add_child() {}};
+panel.showTooltip = key => shown.push(key);
+panel.createButton('thread');
+assert(signals.has('notify::hover'));
+assert(!signals.has('button-press-event'));
+assert.strictEqual(panel.requestExit, undefined);
+signals.get('clicked')();
+signals.get('clicked')();
+assert.deepStrictEqual(shown, ['thread', 'thread']);
+assert.strictEqual(notices.length, 0);
+console.log('PASS: repeated clicks only show session details');
 
 for (const state of ['working', 'completed', 'unknown'])
     panel.icons['claude-' + state] = 'claude-diamond-' + state;
@@ -154,10 +130,29 @@ panel.updateStatus(item, {...done, provider: 'claude', outcome: null});
 assert.strictEqual(item.icon.gicon, 'claude-diamond-completed');
 assert(classes.has(flash));
 panel.stopBlink(item);
-item.row = {...working, provider: 'claude', control_supported: false};
-Panel.prototype.requestExit.call(panel, 'thread');
-assert.strictEqual(launched, 1, 'Claude double-click must never invoke Codex controls');
 panel.updateStatus(item, {...done, provider: 'claude', status: 'unknown'});
 assert.strictEqual(item.icon.gicon, 'claude-diamond-unknown');
 assert(!classes.has(flash));
 console.log('PASS: Claude diamond icons, shared status colors/flashing, accessible provider, read-only controls');
+
+panel.startedAt = Date.now() - 30000;
+panel.childFlashes = new Map();
+const childDone = {...done, id: 'child', parent_id: 'parent', completed_at: new Date(Date.now() - 500).toISOString()};
+item.row = null;
+panel.updateStatus(item, childDone);
+assert(classes.has(flash));
+assert.strictEqual(item.icon.icon_size, 12);
+assert(classes.has('codex-child-agent'));
+panel.stopBlink(item);
+item.row = null;
+panel.updateStatus(item, childDone);
+assert(!classes.has(flash), 'Do not replay after temporary removal');
+panel.updateStatus(item, {...childDone, status: 'working'});
+panel.updateStatus(item, {...childDone, outcome: 'interrupted'});
+assert(!classes.has(flash), 'Interrupted child should not flash');
+panel.updateStatus(item, {...childDone, id: 'old', completed_at: new Date(panel.startedAt - 1).toISOString()});
+assert(!classes.has(flash), 'No historical child flash');
+panel.updateStatus(item, working);
+assert.strictEqual(item.icon.icon_size, 16);
+assert(!classes.has('codex-child-agent'));
+console.log('PASS: child size, short completion, interruption and replay suppression');
