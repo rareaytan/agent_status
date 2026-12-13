@@ -34,8 +34,13 @@ def main():
     changed = False
     for source in (ROOT / 'gnome-extension').iterdir():
         destination = extension / source.name
-        changed = changed or not destination.exists() or destination.read_bytes() != source.read_bytes()
-        shutil.copy2(str(source), str(destination))
+        content = source.read_bytes()
+        if source.name == 'metadata.json':
+            metadata = json.loads(content)
+            metadata['control-script'] = str(ROOT / 'session_control.py')
+            content = (json.dumps(metadata, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+        changed = changed or not destination.exists() or destination.read_bytes() != content
+        destination.write_bytes(content)
     # GJS caches extension.js across reloadExtension(). Import changed code under
     # a content-addressed name, then replace only this extension's cached entry.
     revision = 'revision_' + hashlib.sha256((ROOT / 'gnome-extension/extension.js').read_bytes()).hexdigest()[:16]

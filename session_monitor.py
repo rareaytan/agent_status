@@ -12,6 +12,8 @@ import tempfile
 import time
 
 from app_server_client import AppServerClient
+from process_sessions import ProcessSessionMonitor, is_stdio_server
+from claude_sessions import ClaudeSessionMonitor
 
 
 STATE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "codex-session-panel"
@@ -45,6 +47,8 @@ def discover_endpoints(proc=Path("/proc")):
                 continue
             command = (process / "cmdline").read_bytes().split(b"\0")
             if not command or Path(os.fsdecode(command[0])).name != "codex" or b"app-server" not in command:
+                continue
+            if is_stdio_server(command):
                 continue
             root = process / "root"
             for fd in (process / "fd").iterdir():
@@ -126,6 +130,7 @@ def make_row(thread, endpoint, detail=None):
         "completed_at": detail.get("completed_at"),
         "summary": detail.get("summary", "") if status == "completed" else "",
         "outcome": detail.get("outcome"),
+        "status_source": "app_server", "provider": "codex",
     }
 
 
@@ -133,6 +138,8 @@ class Monitor:
     def __init__(self):
         self.connections = {}
         self.details = {}
+        self.process_sessions = ProcessSessionMonitor()
+        self.claude_sessions = ClaudeSessionMonitor()
 
     def snapshot(self):
         endpoints = discover_endpoints()
@@ -173,6 +180,8 @@ class Monitor:
                             self.details[cache_key] = completion_detail(path)
                         detail = self.details[cache_key]
                     row = make_row(thread, endpoint, detail)
+                    row['backend_root'] = endpoint.get('root', '/')
+                    row['backend_socket'] = endpoint.get('socket')
                     # UUID is globally unique; avoid duplicate daemon discovery entries.
                     if not any(r["id"] == row["id"] for r in sessions):
                         sessions.append(row)
@@ -181,9 +190,25 @@ class Monitor:
                 client = self.connections.pop(key, None)
                 if client:
                     client.close()
+        observed, process_errors = self.process_sessions.collect()
+        errors.extend(process_errors)
+        existing = {row['id'] for row in sessions}
+        for thread, endpoint, detail in observed:
+            if thread['id'] in existing:
+                continue
+            row = make_row(thread, endpoint, detail)
+            row['status_source'] = 'process_log'
+            row['runtime_status'] = 'log_derived'
+            row['status_text'] += '（日志推断）'
+            row['frontend_pid'] = endpoint['pid']
+            sessions.append(row)
+            existing.add(row['id'])
+        claude_rows, claude_errors = self.claude_sessions.collect()
+        sessions.extend(claude_rows)
+        errors.extend(claude_errors)
         if len(self.details) > 512:
             self.details.clear()
-        sessions.sort(key=lambda row: (row["location"], row["id"]))
+        sessions.sort(key=lambda row: (row["location"], row.get("provider", "codex"), row["id"]))
         return {"version": 1, "updated_at": datetime.now(timezone.utc).isoformat(),
                 "sessions": sessions, "errors": errors, "daemon_count": len(endpoints)}
 
@@ -209,7 +234,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="输出一次实时 JSON 快照后退出")
     parser.add_argument("--output", type=Path, default=STATE_DIR / "sessions.json")
-    parser.add_argument("--interval", type=float, default=2)
+    parser.add_argument("--interval", type=float, default=0.5)
     args = parser.parse_args()
     if args.interval < 0.5:
         parser.error("interval must be >= 0.5")

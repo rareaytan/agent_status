@@ -101,6 +101,15 @@ class ProtocolTests(unittest.TestCase):
 
 
 class StateTests(unittest.TestCase):
+    def setUp(self):
+        claude = patch('session_monitor.ClaudeSessionMonitor')
+        claude.start().return_value.collect.return_value = ([], [])
+        self.addCleanup(claude.stop)
+        patcher = patch('session_monitor.ProcessSessionMonitor')
+        self.process_monitor = patcher.start()
+        self.process_monitor.return_value.collect.return_value = ([], [])
+        self.addCleanup(patcher.stop)
+
     def test_runtime_status_and_real_name(self):
         thread = {'id': 'test', 'name': '真实名称', 'preview': '第一条问题',
                   'status': {'type': 'active', 'activeFlags': ['waitingOnApproval']}}
